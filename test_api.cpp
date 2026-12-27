@@ -2,6 +2,7 @@
 #include <ws2tcpip.h>
 #include "DeepSeekApi.h"
 #include "DeepSeekAuth.h"
+#include "PeakTime.h"
 #include <cstdio>
 #include <cmath>
 #include <string>
@@ -179,6 +180,34 @@ int main(int argc, char** argv)
             dsapi::HttpRequest(L"POST", L"platform.deepseek.com", L"/auth-api/v0/dsh/auth_cancel",
                 dsauth::BuildClientHeaders(28800, true), cancel_body);
         }
+    }
+
+    {
+        auto civil = [](int y, int m, int d, int weekday, int hour, int minute) {
+            peaktime::CivilTime t;
+            t.year = y; t.month = m; t.day = d; t.weekday = weekday; t.minutes = hour * 60 + minute;
+            return t;
+        };
+        Check(peaktime::IsPeak(civil(2026, 12, 28, 1, 10, 0)), "peak: Mon 10:00");
+        Check(peaktime::IsPeak(civil(2026, 12, 28, 1, 9, 0)), "peak: Mon 09:00 inclusive");
+        Check(peaktime::IsPeak(civil(2026, 12, 28, 1, 11, 59)), "peak: Mon 11:59");
+        Check(!peaktime::IsPeak(civil(2026, 12, 28, 1, 12, 0)), "off-peak: Mon 12:00 exclusive");
+        Check(!peaktime::IsPeak(civil(2026, 12, 28, 1, 13, 59)), "off-peak: Mon 13:59");
+        Check(peaktime::IsPeak(civil(2026, 12, 28, 1, 14, 0)), "peak: Mon 14:00");
+        Check(peaktime::IsPeak(civil(2026, 12, 28, 1, 17, 59)), "peak: Mon 17:59");
+        Check(!peaktime::IsPeak(civil(2026, 12, 28, 1, 18, 0)), "off-peak: Mon 18:00 exclusive");
+        Check(!peaktime::IsPeak(civil(2026, 12, 26, 6, 10, 0)), "off-peak: Sat 10:00");
+        Check(!peaktime::IsPeak(civil(2026, 12, 27, 0, 10, 0)), "off-peak: Sun 10:00");
+        Check(!peaktime::IsPeak(civil(2026, 10, 1, 4, 10, 0)), "off-peak: 2026 National Day Thu 10:00");
+        Check(!peaktime::IsPeak(civil(2026, 2, 16, 1, 10, 0)), "off-peak: 2026 Spring Festival Mon 10:00");
+        Check(!peaktime::IsPeak(civil(2027, 1, 1, 5, 10, 0)), "off-peak: 2027 New Year Fri 10:00");
+        Check(!peaktime::IsPeak(civil(2027, 2, 8, 1, 10, 0)), "off-peak: 2027 Spring Festival Mon 10:00");
+        Check(!peaktime::IsPeak(civil(2027, 6, 9, 3, 10, 0)), "off-peak: 2027 Dragon Boat Wed 10:00");
+        Check(!peaktime::IsPeak(civil(2027, 9, 15, 3, 10, 0)), "off-peak: 2027 Mid-Autumn Wed 10:00");
+        Check(!peaktime::IsPeak(civil(2026, 1, 4, 0, 10, 0)), "off-peak: make-up work Sunday 10:00");
+        Check(peaktime::IsPeak(civil(2026, 12, 29, 2, 10, 0)), "peak: Tue 10:00 before extra holiday");
+        const int extra[] = {20261229};
+        Check(!peaktime::IsPeak(civil(2026, 12, 29, 2, 10, 0), extra, 1), "off-peak: extra holiday from INI");
     }
 
     if (argc > 1 && std::string(argv[1]) == "--live")

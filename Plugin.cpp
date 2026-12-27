@@ -1,6 +1,7 @@
 #include "Plugin.h"
 #include "DeepSeekApi.h"
 #include "DeepSeekAuth.h"
+#include "PeakTime.h"
 #include "OptionsDlg.h"
 #include "resource.h"
 
@@ -110,7 +111,7 @@ CDeepSeekPlugin& CDeepSeekPlugin::Instance()
 }
 
 CDeepSeekPlugin::CDeepSeekPlugin()
-    : m_today_item(this, 0), m_cost30_item(this, 1), m_balance_item(this, 2)
+    : m_today_item(this, 0), m_cost30_item(this, 1), m_balance_item(this, 2), m_peak_item(this, 3)
 {
     wcscpy_s(m_value_today[0], L"--");
     wcscpy_s(m_value_30d[0], L"--");
@@ -133,6 +134,8 @@ IPluginItem* CDeepSeekPlugin::GetItem(int index)
         return &m_cost30_item;
     case 2:
         return &m_balance_item;
+    case 3:
+        return &m_peak_item;
     default:
         break;
     }
@@ -201,17 +204,41 @@ void CDeepSeekPlugin::LoadConfig()
     wchar_t token_buf[8192] = {};
     wchar_t account_token_buf[8192] = {};
     wchar_t device_id_buf[128] = {};
+    wchar_t holidays_buf[2048] = {};
     GetPrivateProfileStringW(kIniSection, L"Token", L"", token_buf, _countof(token_buf), path.c_str());
     GetPrivateProfileStringW(kIniSection, L"AccountToken", L"", account_token_buf, _countof(account_token_buf), path.c_str());
     GetPrivateProfileStringW(kIniSection, L"DeviceId", L"", device_id_buf, _countof(device_id_buf), path.c_str());
+    GetPrivateProfileStringW(kIniSection, L"Holidays", L"", holidays_buf, _countof(holidays_buf), path.c_str());
     int interval = GetPrivateProfileIntW(kIniSection, L"IntervalMinutes", 5, path.c_str());
     interval = std::min(120, std::max(1, interval));
+
+    std::vector<int> extra_holidays;
+    {
+        const std::wstring spec = holidays_buf;
+        size_t pos = 0;
+        while (pos <= spec.size())
+        {
+            size_t comma = spec.find(L',', pos);
+            if (comma == std::wstring::npos)
+                comma = spec.size();
+            const std::wstring item = Trim(spec.substr(pos, comma - pos));
+            int y = 0, m = 0, d = 0;
+            if (swscanf_s(item.c_str(), L"%d-%d-%d", &y, &m, &d) == 3 && y >= 2000 && m >= 1 && m <= 12 && d >= 1 && d <= 31)
+            {
+                const int key = y * 10000 + m * 100 + d;
+                if (std::find(extra_holidays.begin(), extra_holidays.end(), key) == extra_holidays.end())
+                    extra_holidays.push_back(key);
+            }
+            pos = comma + 1;
+        }
+    }
 
     {
         std::lock_guard<std::mutex> lock(m_config_mutex);
         m_token = NormalizeToken(token_buf);
         m_account_token = Trim(account_token_buf);
         m_device_id = Trim(device_id_buf);
+        m_extra_holidays = std::move(extra_holidays);
         m_interval_minutes = interval;
     }
     m_config_loaded = true;
@@ -311,13 +338,13 @@ const wchar_t* CDeepSeekPlugin::GetInfo(PluginInfoIndex index)
     case TMI_NAME:
         return L"DeepSeek 用量";
     case TMI_DESCRIPTION:
-        return L"在任务栏显示 DeepSeek 今日消耗金额、最近 30 天消耗金额和账户余额";
+        return L"在任务栏显示 DeepSeek 今日消耗金额、最近 30 天消耗金额、账户余额和峰谷时段";
     case TMI_AUTHOR:
         return L"";
     case TMI_COPYRIGHT:
         return L"";
     case TMI_VERSION:
-        return L"1.1.0";
+        return L"1.2.0";
     case TMI_URL:
         return L"https://platform.deepseek.com/usage";
     default:
@@ -339,6 +366,7 @@ const wchar_t* CDeepSeekPlugin::GetValueText(int kind) const
     case 0: return m_value_today[slot];
     case 1: return m_value_30d[slot];
     case 2: return m_value_balance[slot];
+    case 3: return IsPeakNow() ? L"峰时" : L"谷时";
     default: break;
     }
     return L"";
@@ -447,6 +475,29 @@ void CDeepSeekPlugin::WorkerLoop()
 
 namespace {
 
+peaktime::CivilTime GetBeijingNow()
+{
+    SYSTEMTIME utc{};
+    GetSystemTime(&utc);
+    FILETIME ft{};
+    SystemTimeToFileTime(&utc, &ft);
+    ULARGE_INTEGER ui;
+    ui.LowPart = ft.dwLowDateTime;
+    ui.HighPart = ft.dwHighDateTime;
+    ui.QuadPart += 8ULL * 3600ULL * 10000000ULL; // UTC+8
+    ft.dwLowDateTime = ui.LowPart;
+    ft.dwHighDateTime = ui.HighPart;
+    SYSTEMTIME bj{};
+    FileTimeToSystemTime(&ft, &bj);
+    peaktime::CivilTime t;
+    t.year = bj.wYear;
+    t.month = bj.wMonth;
+    t.day = bj.wDay;
+    t.weekday = bj.wDayOfWeek;
+    t.minutes = bj.wHour * 60 + bj.wMinute;
+    return t;
+}
+
 bool IsAuthErrorText(const std::wstring& text)
 {
     return text.find(L"40002") != std::wstring::npos || text.find(L"40003") != std::wstring::npos ||
@@ -457,6 +508,24 @@ const wchar_t* kAccountExpiredMessage = L"DeepSeek 账号登录已失效，请�
 const wchar_t* kCostRejectedByAccount = L"账号 Token 未能查询消耗金额（登录可能已失效）。请在插件设置中重新登录 DeepSeek 账号，或同时填写网页 Token（userToken）作为回退";
 
 } // namespace
+
+bool CDeepSeekPlugin::IsPeakNow() const
+{
+    const peaktime::CivilTime now = GetBeijingNow();
+    std::vector<int> extra_holidays;
+    {
+        std::lock_guard<std::mutex> lock(m_config_mutex);
+        extra_holidays = m_extra_holidays;
+    }
+    return peaktime::IsPeak(now, extra_holidays.empty() ? nullptr : extra_holidays.data(), extra_holidays.size());
+}
+
+void CDeepSeekPlugin::AppendPeriodTooltip(std::wstring& tooltip) const
+{
+    tooltip += L"\n当前时段: ";
+    tooltip += IsPeakNow() ? L"峰时（标准价）" : L"谷时（优惠价，峰时的一半）";
+    tooltip += L"\n峰时定义: 北京时间周一至周五 09:00-12:00、14:00-18:00（不含法定节假日）";
+}
 
 void CDeepSeekPlugin::DoRefresh(std::wstring& last_success_time)
 {
@@ -476,18 +545,20 @@ void CDeepSeekPlugin::DoRefresh(std::wstring& last_success_time)
 
     if (!has_account && user_token.empty())
     {
-        Publish(L"--", L"--", L"--",
-            L"DeepSeek 用量\n未登录\n请在「选项 → 常规设置 → 插件管理」中选中「DeepSeek 用量」→「选项设置」，"
-            L"点击「浏览器登录 DeepSeek 账号」，或手动填写网页 Token（userToken）");
+        std::wstring tip = L"DeepSeek 用量\n未登录\n请在「选项 → 常规设置 → 插件管理」中选中「DeepSeek 用量」→「选项设置」，"
+            L"点击「浏览器登录 DeepSeek 账号」，或手动填写网页 Token（userToken）";
+        AppendPeriodTooltip(tip);
+        Publish(L"--", L"--", L"--", tip);
         return;
     }
 
     if (!has_account && !has_user)
     {
-        Publish(L"--", L"--", L"--",
-            L"DeepSeek 用量\n当前填写的 Token 以 sk- 开头，看起来是 API Key，而 API Key 无法查询消耗金额。\n"
+        std::wstring tip = L"DeepSeek 用量\n当前填写的 Token 以 sk- 开头，看起来是 API Key，而 API Key 无法查询消耗金额。\n"
             L"请在插件设置中点击「浏览器登录 DeepSeek 账号」，\n"
-            L"或改用 platform.deepseek.com 网页登录的 userToken（通常以 eyJ 开头）。");
+            L"或改用 platform.deepseek.com 网页登录的 userToken（通常以 eyJ 开头）。";
+        AppendPeriodTooltip(tip);
+        Publish(L"--", L"--", L"--", tip);
         return;
     }
 
@@ -657,6 +728,7 @@ void CDeepSeekPlugin::DoRefresh(std::wstring& last_success_time)
     {
         tooltip += L"\n尚未成功获取数据";
     }
+    AppendPeriodTooltip(tooltip);
     Publish(today_text, cost30_text, balance_text, tooltip);
 }
 
@@ -668,6 +740,7 @@ const wchar_t* CCostItem::GetItemName() const
     case 0: return L"DeepSeek 今日消耗";
     case 1: return L"DeepSeek 近30天消耗";
     case 2: return L"DeepSeek 余额";
+    case 3: return L"DeepSeek 峰谷时段";
     default: break;
     }
     return L"";
@@ -680,6 +753,7 @@ const wchar_t* CCostItem::GetItemId() const
     case 0: return L"DeepSeekTodayCost";
     case 1: return L"DeepSeek30DaysCost";
     case 2: return L"DeepSeekBalance";
+    case 3: return L"DeepSeekPeakStatus";
     default: break;
     }
     return L"";
@@ -692,6 +766,7 @@ const wchar_t* CCostItem::GetItemLableText() const
     case 0: return L"今日:";
     case 1: return L"30天:";
     case 2: return L"余额:";
+    case 3: return L"时段:";
     default: break;
     }
     return L"";
@@ -704,7 +779,11 @@ const wchar_t* CCostItem::GetItemValueText() const
 
 const wchar_t* CCostItem::GetItemValueSampleText() const
 {
-    return m_kind == 0 ? L"\u00A5999.99" : L"\u00A59999.99";
+    if (m_kind == 0)
+        return L"\u00A5999.99";
+    if (m_kind == 3)
+        return L"峰时";
+    return L"\u00A59999.99";
 }
 
 int CCostItem::OnMouseEvent(MouseEventType type, int /*x*/, int /*y*/, void* /*hWnd*/, int /*flag*/)

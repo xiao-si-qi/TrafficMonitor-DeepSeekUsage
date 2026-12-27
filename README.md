@@ -7,10 +7,11 @@
 | DeepSeek 今日消耗 | `今日:` | `¥0.12` |
 | DeepSeek 近30天消耗（含今日） | `30天:` | `¥3.45` |
 | DeepSeek 余额（充值钱包 + 赠送钱包） | `余额:` | `¥235.08` |
+| DeepSeek 峰谷时段 | `时段:` | `峰时` / `谷时` |
 
 悬停鼠标可看到详细提示（今日/近30天/余额、最后更新时间、刷新失败原因）。右侧菜单的「DeepSeek 用量」子项和插件管理列表中会显示黑色鲸鱼图标。
 
-![任务栏显示效果：今日消耗、近30天消耗与余额](screenshots/taskbar.png)
+![任务栏显示效果：今日消耗、近30天消耗、余额与峰谷时段](screenshots/taskbar.png)
 
 ## 安装
 
@@ -61,10 +62,25 @@ Token 只保存在本机配置文件中：`<TrafficMonitor 配置目录>\plugins
   DeviceId=...         ; 登录时生成的随机设备 ID
   Token=eyJ...         ; 可选：手动填写的网页 userToken（回退用）
   IntervalMinutes=5
+  Holidays=2028-01-01,2028-01-02   ; 可选：追加法定节假日日期（YYYY-MM-DD，逗号分隔）
   ```
 
 - 刷新失败（网络异常、登录失效等）时会保留上一次的数值，并在悬停提示里显示失败原因。
 - 双击任意一个插件显示项，会在浏览器中打开 DeepSeek 用量页面。
+
+## 峰谷时段
+
+依据 DeepSeek 官方定价页（<https://api-docs.deepseek.com/zh-cn/quick_start/pricing>）：
+
+- **峰时（高峰时段）**：北京时间（UTC+8）周一至周五（不含中国法定节假日）09:00–12:00、14:00–18:00，按标准价计费；
+- **谷时（空闲时段）**：其余所有时间，包括周末及中国法定节假日全天，价格为峰时的一半。
+
+任务栏「时段:」项按当前时间实时显示「峰时」或「谷时」（不依赖登录状态），悬停提示里也会显示当前时段和峰时定义。节假日日期内置了国务院办公厅 2026、2027 年放假安排；其他年份可在 INI 中追加（逗号分隔，YYYY-MM-DD）：
+
+```ini
+[DeepSeek]
+Holidays=2028-01-01,2028-01-02,2028-01-03
+```
 
 ## 数据来源与限制
 
@@ -92,6 +108,7 @@ test.bat --auth-init :: 另外真实调用一次 auth_init（不登录，只确�
 | `Plugin.h/.cpp` | `ITMPlugin` 实现、3 个显示项、后台刷新线程、配置读写、账号/手动 Token 双模式与回退 |
 | `DeepSeekApi.h/.cpp` | WinHTTP 请求、用量/余额/登录响应解析、按天聚合 |
 | `DeepSeekAuth.h/.cpp` | 浏览器登录 DeepSeek 账号（PKCE、SHA-256、本机 127.0.0.1 回调服务、auth_init/exchange） |
+| `PeakTime.h` | 峰谷时段判定（峰时窗口 + 2026/2027 年法定节假日表） |
 | `MiniJson.h` | 极简 JSON 解析器（无第三方依赖） |
 | `OptionsDlg.h/.cpp` | 设置窗口（内存中构造的 Win32 对话框，含登录/退出按钮与后台登录线程） |
 | `dllmain.cpp` | DLL 入口，导出 `TMPluginGetInstance` |

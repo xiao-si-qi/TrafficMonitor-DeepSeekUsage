@@ -4,6 +4,7 @@
 #include <atomic>
 #include <mutex>
 #include <string>
+#include <vector>
 
 class CDeepSeekPlugin;
 
@@ -21,7 +22,7 @@ public:
 
 private:
     CDeepSeekPlugin* m_plugin;
-    int m_kind; // 0: today, 1: last 30 days, 2: balance
+    int m_kind; // 0: today, 1: last 30 days, 2: balance, 3: peak/off-peak status
 };
 
 class CDeepSeekPlugin : public ITMPlugin
@@ -44,6 +45,8 @@ public:
 
     // Used by items / DllMain
     const wchar_t* GetValueText(int kind) const;
+    bool IsPeakNow() const;
+    void AppendPeriodTooltip(std::wstring& tooltip) const;
     void RequestRefresh();
     void Shutdown(bool process_terminating);
 
@@ -71,6 +74,7 @@ private:
     std::wstring m_device_id;       // random device id stored alongside the account login
     int m_interval_minutes = 5;
     std::wstring m_preferred_currency;
+    std::vector<int> m_extra_holidays; // from INI "Holidays=YYYY-MM-DD,..." (extends built-in list)
 
     std::wstring m_config_dir;
     bool m_config_loaded = false;
@@ -93,6 +97,7 @@ private:
     CCostItem m_today_item;
     CCostItem m_cost30_item;
     CCostItem m_balance_item;
+    CCostItem m_peak_item;
 
     HICON m_plugin_icon = nullptr;
     int m_plugin_icon_size = 0;
