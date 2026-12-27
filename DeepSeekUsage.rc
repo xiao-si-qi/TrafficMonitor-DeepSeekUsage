@@ -1,0 +1,3 @@
+#include "resource.h"
+
+IDI_DEEPSEEK_LOGO ICON "deepseek_logo.ico"
